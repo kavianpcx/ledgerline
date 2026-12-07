@@ -21,7 +21,7 @@ Smart Import currently supports reviewed CSV/XLSX product catalogs and offline i
 
 ## Download
 
-The [GitHub Releases page](https://github.com/kavianpcx/ledgerline/releases) provides the Windows installer and Android APK when the prerelease workflow succeeds. The release includes Windows UI screenshots. The APK is a universal Android build; Android camera scanning and installation still need physical-device acceptance testing.
+The [GitHub Releases page](https://github.com/kavianpcx/ledgerline/releases) provides the Windows installer and UI screenshots; it includes a universal Android APK only when the release signer is explicitly configured and verified. Android camera scanning still needs physical-device acceptance testing.
 
 This is a beta milestone, not production-ready accounting software. The passcode locks the app screen but does not encrypt the database or backups; a person with access to the device files can still read local data. There is no user/role system, synchronization, or verified payment-terminal integration. Do not use it for sensitive or mission-critical records without your own backup and review process.
 
@@ -57,7 +57,13 @@ The SQLite database lives in the operating system's application-support director
 
 The POS supports cash, bank transfer, and on-account sales. A real card-terminal integration depends on the terminal model, payment provider, and an authorized protocol; Ledgerline does not simulate a terminal approval. Printer hardware output, Android camera behavior, and Android install/update flows have not yet been verified on physical devices.
 
-Backups are not encrypted, and Windows packages are not Authenticode-signed. The app passcode is an on-device screen lock, not full-disk or database encryption. The public CI Android APK also lacks a persistent private release key; Android may reject an in-place upgrade when a later APK has a different signing key. A maintainer must configure a private keystore in GitHub Actions before relying on Android in-app upgrades. Review the audit before relying on the app for important records.
+Backups are not encrypted, and Windows packages are not Authenticode-signed. The app passcode is an on-device screen lock, not full-disk or database encryption. The published Android APKs for `v0.6.0-beta.1` and `v0.7.0-beta.1` used different debug certificates. They are not an in-place upgrade pair; a new release signer cannot replace either installation without the corresponding original key. Do not uninstall or clear data to get around this. Before planning any migration, create an external backup and verify it restores into a separate test installation. Local backups are not encrypted. Review the audit before relying on the app for important records.
+
+### Maintainer: opt in to Android release signing
+
+Ordinary Android CI still builds a debug-signed **QA artifact**, never a GitHub Release asset. Windows releases can continue independently. To distribute Android, configure the protected `android-distribution` Actions environment with the maintainer-controlled keystore in environment secrets `LEDGERLINE_ANDROID_KEYSTORE_B64`, `LEDGERLINE_ANDROID_KEYSTORE_PASSWORD`, `LEDGERLINE_ANDROID_KEY_ALIAS`, and `LEDGERLINE_ANDROID_KEY_PASSWORD`. Set `LEDGERLINE_ANDROID_RELEASE_CERT_SHA256` to the expected **public** certificate fingerprint (64 hex digits), then set the repository variable `LEDGERLINE_PUBLISH_ANDROID` to `true` only after backing up the keystore securely.
+
+The release job refuses missing credentials, Android Debug certificates, and a signer fingerprint different from the expected public identity. The QA APK is never a fallback release asset. Keep the same signing identity for all future Android updates and test upgrade with a disposable test ledger before publishing. Do not commit signing keys or passwords to Git.
 
 ## License
 
