@@ -1,0 +1,61 @@
+name: Ledgerline Android signer release gate QA (disposable key only)
+on:
+  push:
+    branches: ['test/ledgerline-signer-gate-20261208']
+    paths: ['.github/workflows/test-ledgerline-signing-gate.yml']
+permissions:
+  contents: read
+jobs:
+  android-signing-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Check exact published QA input and gate script syntax
+        run: |
+          set -euo pipefail
+          bash -n tool/sign_android_release.sh
+          curl -fsSL --retry 3 https://github.com/kavianpcx/ledgerline/releases/download/v0.7.0-beta.1/ledgerline-android.apk -o known-debug.apk
+          printf '23796959cc545efacc572094704068ae6189cc1b08e3eee498b17f21308b7d93  known-debug.apk\n' | sha256sum --check
+      - name: Verify a disposable release certificate and fail closed on invalid signing
+        run: |
+          set -euo pipefail
+          umask 077
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          work=$(mktemp -d "$RUNNER_TEMP/ledgerline-test.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          export LEDGERLINE_ANDROID_KEY_ALIAS=test-only
+          export LEDGERLINE_ANDROID_KEYSTORE_PASSWORD=throwaway-fixture-password
+          export LEDGERLINE_ANDROID_KEY_PASSWORD="$LEDGERLINE_ANDROID_KEYSTORE_PASSWORD"
+          for fixture in legitimate debug; do
+            if [[ "$fixture" == debug ]]; then name='Android Debug'; else name='Ledgerline Disposable QA'; fi
+            keytool -genkeypair -keyalg RSA -keysize 2048 -validity 2 -storetype PKCS12 \
+              -keystore "$work/$fixture.p12" -storepass "$LEDGERLINE_ANDROID_KEYSTORE_PASSWORD" \
+              -alias "$LEDGERLINE_ANDROID_KEY_ALIAS" -dname "CN=$name,O=QA Only" >/dev/null 2>&1
+            keytool -exportcert -keystore "$work/$fixture.p12" -storepass "$LEDGERLINE_ANDROID_KEYSTORE_PASSWORD" \
+              -alias "$LEDGERLINE_ANDROID_KEY_ALIAS" | sha256sum | cut -d ' ' -f 1 > "$work/$fixture.sha"
+          done
+          export LEDGERLINE_ANDROID_RELEASE_CERT_SHA256=$(cat "$work/legitimate.sha")
+          if bash tool/sign_android_release.sh known-debug.apk "$work/missing.apk" >"$work/missing.log" 2>&1; then exit 1; fi
+          grep 'requires LEDGERLINE_ANDROID_KEYSTORE_B64' "$work/missing.log"
+          test ! -e "$work/missing.apk"
+          export LEDGERLINE_ANDROID_KEYSTORE_B64=$(base64 -w0 "$work/legitimate.p12")
+          bash tool/sign_android_release.sh known-debug.apk "$work/fixture-distribution.apk"
+          test -s "$work/fixture-distribution.apk"
+          echo 'PASS: verified exact disposable signer and produced one output APK'
+          if LEDGERLINE_ANDROID_RELEASE_CERT_SHA256=$(cat "$work/debug.sha") bash tool/sign_android_release.sh known-debug.apk "$work/wrong.apk" >"$work/wrong.log" 2>&1; then exit 1; fi
+          grep 'does not match' "$work/wrong.log"
+          test ! -e "$work/wrong.apk"
+          echo 'PASS: no distribution file with wrong cert pin'
+          export LEDGERLINE_ANDROID_KEYSTORE_B64=$(base64 -w0 "$work/debug.p12")
+          export LEDGERLINE_ANDROID_RELEASE_CERT_SHA256=$(cat "$work/debug.sha")
+          if bash tool/sign_android_release.sh known-debug.apk "$work/debug.apk" >"$work/debug.log" 2>&1; then exit 1; fi
+          grep 'debug certificates are not distribution credentials' "$work/debug.log"
+          test ! -e "$work/debug.apk"
+          echo 'PASS: no distribution file even when a debug certificate matches its explicit pin'
