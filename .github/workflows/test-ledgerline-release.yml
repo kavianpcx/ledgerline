@@ -1,0 +1,507 @@
+name: Ledgerline full no-publication functional and platform QA
+
+on:
+  push:
+    branches: ['test/ledgerline-release-qa-20261208']
+    paths: ['.github/workflows/test-ledgerline-release.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Resolve dependencies
+        run: flutter pub get
+      - name: Analyze
+        run: flutter analyze
+
+  test:
+    needs: analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        test_file:
+          - test/accounting_engine_test.dart
+          - test/money_test.dart
+          - test/ledger_repository_test.dart
+          - test/product_import_test.dart
+          - test/pos_checkout_test.dart
+          - test/widget_test.dart
+          - test/desktop_navigation_test.dart
+          - test/update_service_test.dart
+          - test/searchable_select_test.dart
+          - test/settings_control_center_test.dart
+          - test/calculator_and_market_rates_test.dart
+          - test/security_service_test.dart
+          - test/security_lock_page_test.dart
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux window dependencies
+        run: sudo apt-get update && sudo apt-get install --yes pkg-config libgtk-3-dev libx11-dev libxi-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Resolve dependencies
+        run: flutter pub get
+      - name: Test ${{ matrix.test_file }}
+        run: flutter test ${{ matrix.test_file }} --reporter expanded --timeout 120s
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Windows runner
+        run: flutter create --platforms=windows --project-name=ledgerline --org=com.ledgerline .
+      - name: Patch Windows biometrics compiler compatibility
+        run: python3 tool/patch_windows_cmake.py
+      - name: Install Ledgerline Windows shortcuts
+        shell: pwsh
+        run: ./tool/patch_windows_shortcuts.ps1
+      - name: Resolve dependencies
+        run: flutter pub get
+      - name: Install Tesseract runtime
+        shell: pwsh
+        run: |
+          $tesseractVersion = '5.5.3.20260724'
+          $installerPath = Join-Path $env:RUNNER_TEMP ('tesseract-ocr-w64-setup-' + $tesseractVersion + '.exe')
+          $installerUrl = 'https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-' + $tesseractVersion + '.exe'
+          Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath
+          $installer = Start-Process -FilePath $installerPath -ArgumentList '/S' -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Tesseract installer exited with code $($installer.ExitCode)." }
+          $tesseractCandidates = @(
+            (Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles')) 'Tesseract-OCR/tesseract.exe'),
+            (Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Tesseract-OCR/tesseract.exe')
+          )
+          $installedTesseract = $tesseractCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $installedTesseract) { throw 'Pinned Tesseract installer did not install tesseract.exe.' }
+      - name: Read application version
+        shell: pwsh
+        run: |
+          $versionLine = (Select-String -Path pubspec.yaml -Pattern '^version:').Line
+          $appVersion = $versionLine.Split(':', 2)[1].Trim().Split('+')[0]
+          "APP_VERSION=$appVersion" >> $env:GITHUB_ENV
+      - name: Build Windows release
+        shell: pwsh
+        run: flutter build windows --release --dart-define=APP_VERSION=$env:APP_VERSION
+      - name: Bundle English and Persian OCR models
+        shell: pwsh
+        run: |
+          $programFiles = [Environment]::GetEnvironmentVariable('ProgramFiles')
+          $programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+          $candidates = @(
+            (Join-Path (Join-Path $programFiles 'Tesseract-OCR') 'tesseract.exe'),
+            (Join-Path (Join-Path $programFilesX86 'Tesseract-OCR') 'tesseract.exe'),
+            (Join-Path $env:ChocolateyInstall 'lib/tesseract/tools/tesseract.exe')
+          )
+          $sourceExe = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          if (-not $sourceExe) { $sourceExe = (Get-Command tesseract.exe -ErrorAction SilentlyContinue).Source }
+          if (-not $sourceExe) { throw 'Tesseract installation did not provide tesseract.exe.' }
+          $sourceDirectory = Split-Path -Parent $sourceExe
+          $releaseDirectory = Join-Path $PWD 'build/windows/x64/runner/Release'
+          $ocrDirectory = Join-Path $releaseDirectory 'ocr'
+          $tessdataDirectory = Join-Path $ocrDirectory 'tessdata'
+          New-Item -ItemType Directory -Force -Path $ocrDirectory, $tessdataDirectory | Out-Null
+          Copy-Item -LiteralPath $sourceExe -Destination $ocrDirectory -Force
+          Get-ChildItem -LiteralPath $sourceDirectory -Filter '*.dll' -File | Copy-Item -Destination $ocrDirectory -Force
+          $modelRevision = '87416418657359cb625c412a48b6e1d6d41c29bd'
+          $modelBase = 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/' + $modelRevision
+          foreach ($language in @('eng', 'fas')) {
+            Invoke-WebRequest -Uri ($modelBase + '/' + $language + '.traineddata') -OutFile (Join-Path $tessdataDirectory ($language + '.traineddata'))
+          }
+          Invoke-WebRequest -Uri ($modelBase + '/LICENSE') -OutFile (Join-Path $ocrDirectory 'TESSDATA-LICENSE.txt')
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/tesseract-ocr/tesseract/main/LICENSE' -OutFile (Join-Path $ocrDirectory 'TESSERACT-LICENSE.txt')
+          $languages = (& (Join-Path $ocrDirectory 'tesseract.exe') --tessdata-dir $tessdataDirectory --list-langs 2>&1) -join [Environment]::NewLine
+          if ($LASTEXITCODE -ne 0 -or $languages -notmatch 'eng' -or $languages -notmatch 'fas') {
+            throw 'Bundled OCR engine is missing English or Persian language data.'
+          }
+          Add-Type -AssemblyName System.Drawing
+          $samplePath = Join-Path $env:RUNNER_TEMP 'ledgerline-ocr-smoke.png'
+          $bitmap = [System.Drawing.Bitmap]::new(1500, 220)
+          $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+          $graphics.Clear([System.Drawing.Color]::White)
+          $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias
+          $font = [System.Drawing.Font]::new('Arial', 54, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+          $graphics.DrawString('INVOICE TOTAL 12345', $font, [System.Drawing.Brushes]::Black, 25, 65)
+          $bitmap.Save($samplePath, [System.Drawing.Imaging.ImageFormat]::Png)
+          $graphics.Dispose()
+          $font.Dispose()
+          $bitmap.Dispose()
+          $recognized = (& (Join-Path $ocrDirectory 'tesseract.exe') $samplePath stdout --tessdata-dir $tessdataDirectory -l eng --psm 6 2>&1) -join [Environment]::NewLine
+          if ($LASTEXITCODE -ne 0 -or $recognized -notmatch 'INVOICE' -or $recognized -notmatch '12345') {
+            throw ('Offline OCR smoke test did not recognize the sample receipt. Output: ' + $recognized)
+          }
+          Write-Host ('Offline OCR smoke test recognized: ' + $recognized)
+      - name: Set installer version
+        shell: pwsh
+        run: Set-Content -Path installer/app_version.iss -Value ('#define AppVersion "' + $env:APP_VERSION + '"') -Encoding ascii
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+      - name: Package installer
+        shell: pwsh
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\ledgerline.iss'
+      - name: Capture Windows UI evidence
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class LedgerlineWindowTest {
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr handle, int command);
+            [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
+            [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr handle);
+            [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left; public int Top; public int Right; public int Bottom; }
+            [DllImport("user32.dll", SetLastError = true)] public static extern bool GetWindowRect(IntPtr handle, out Rect rect);
+            [DllImport("user32.dll", SetLastError = true)] public static extern bool MoveWindow(IntPtr handle, int x, int y, int width, int height, bool repaint);
+            [StructLayout(LayoutKind.Sequential)] public struct Input {
+              public uint type;
+              public InputUnion data;
+            }
+            [StructLayout(LayoutKind.Explicit)] public struct InputUnion {
+              [FieldOffset(0)] public MouseInput mouse;
+              [FieldOffset(0)] public KeyboardInput keyboard;
+            }
+            [StructLayout(LayoutKind.Sequential)] public struct MouseInput {
+              public int dx; public int dy; public uint mouseData; public uint flags; public uint time; public IntPtr extra;
+            }
+            [StructLayout(LayoutKind.Sequential)] public struct KeyboardInput {
+              public ushort vk; public ushort scan; public uint flags; public uint time; public IntPtr extra;
+            }
+            [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, Input[] inputs, int size);
+            public static bool SendChord(ushort key) {
+              ushort[] keys = new ushort[] { 0x11, 0x10, key };
+              Input[] inputs = new Input[6];
+              for (int i = 0; i < keys.Length; i++) {
+                inputs[i] = new Input { type = 1, data = new InputUnion { keyboard = new KeyboardInput { vk = keys[i] } } };
+              }
+              for (int i = keys.Length - 1; i >= 0; i--) {
+                inputs[keys.Length + (keys.Length - 1 - i)] = new Input {
+                  type = 1,
+                  data = new InputUnion { keyboard = new KeyboardInput { vk = keys[i], flags = 2 } }
+                };
+              }
+              return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == inputs.Length;
+            }
+          }
+          "@
+          $smokeInstallDirectory = Join-Path $env:RUNNER_TEMP 'LedgerlineInstallerSmoke'
+          $installerPath = Join-Path $PWD 'installer/output/ledgerline-windows-setup.exe'
+          $setup = Start-Process -FilePath $installerPath -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=$smokeInstallDirectory") -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Windows installer exited with code $($setup.ExitCode)." }
+          $installedApplication = Join-Path $smokeInstallDirectory 'ledgerline.exe'
+          if (-not (Test-Path -LiteralPath $installedApplication)) { throw 'Installer did not place ledgerline.exe in the selected install directory.' }
+          $smokeProcess = Start-Process -FilePath $installedApplication -PassThru
+          for ($attempt = 0; $attempt -lt 30; $attempt++) {
+            Start-Sleep -Seconds 1
+            $smokeProcess.Refresh()
+            if ($smokeProcess.HasExited) { throw 'Installed Ledgerline exited during smoke-test startup.' }
+            if ($smokeProcess.MainWindowHandle -ne [IntPtr]::Zero) { break }
+          }
+          $smokeProcess.Refresh()
+          if ($smokeProcess.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Installed Ledgerline did not create a Windows application window.' }
+          [LedgerlineWindowTest]::SetForegroundWindow($smokeProcess.MainWindowHandle) | Out-Null
+          Start-Sleep -Seconds 2
+          $smokeProcess.CloseMainWindow() | Out-Null
+          if (-not $smokeProcess.WaitForExit(10000)) { throw 'Installed Ledgerline did not close cleanly after the smoke test.' }
+          $smokeProcess.Dispose()
+          $evidenceDirectory = Join-Path $PWD 'ui-evidence'
+          New-Item -ItemType Directory -Force -Path $evidenceDirectory | Out-Null
+          $scenarios = @('titlebar', 'windows-sidebar-wide', 'windows-sidebar-medium', 'windows-sidebar-narrow', 'settings-light', 'settings-dark', 'settings-fa', 'currency-popup', 'more-tools')
+          foreach ($scenario in $scenarios) {
+            Write-Host "Building visual scenario: $scenario"
+            & flutter build windows --debug "--dart-define=LEDGERLINE_VISUAL_SCENARIO=$scenario"
+            if ($LASTEXITCODE -ne 0) { throw "Windows debug build failed for scenario $scenario." }
+            $applicationPath = Join-Path $PWD 'build/windows/x64/runner/Debug/ledgerline.exe'
+            if (-not (Test-Path -LiteralPath $applicationPath)) { throw 'Debug application executable was not produced.' }
+            $process = Start-Process -FilePath $applicationPath -PassThru
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              Start-Sleep -Seconds 1
+              $process.Refresh()
+              if ($process.HasExited) { throw "Ledgerline exited during $scenario startup." }
+              if ($process.MainWindowHandle -ne [IntPtr]::Zero) { break }
+            }
+            $process.Refresh()
+            if ($process.MainWindowHandle -eq [IntPtr]::Zero) { throw "Ledgerline window was not available for $scenario." }
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              if ([LedgerlineWindowTest]::IsWindowVisible($process.MainWindowHandle)) { break }
+              Start-Sleep -Seconds 1
+              $process.Refresh()
+              if ($process.HasExited) { throw "Ledgerline exited before the $scenario window became visible." }
+            }
+            if (-not [LedgerlineWindowTest]::IsWindowVisible($process.MainWindowHandle)) { throw "Ledgerline window was not shown for $scenario." }
+            Start-Sleep -Seconds 2
+            [LedgerlineWindowTest]::SetForegroundWindow($process.MainWindowHandle) | Out-Null
+            if ($scenario -eq 'titlebar') {
+              [LedgerlineWindowTest]::SetForegroundWindow($process.MainWindowHandle) | Out-Null
+              Start-Sleep -Milliseconds 500
+              if ([LedgerlineWindowTest]::GetForegroundWindow() -ne $process.MainWindowHandle) { throw 'Could not activate Ledgerline for keyboard shortcut verification.' }
+              if (-not [LedgerlineWindowTest]::SendChord(0x46)) { throw 'Windows did not accept the Ctrl+Shift+F key input.' }
+              Start-Sleep -Seconds 1
+              if (-not [LedgerlineWindowTest]::IsZoomed($process.MainWindowHandle)) { throw 'Ctrl+Shift+F did not maximize the Ledgerline window.' }
+              if (-not [LedgerlineWindowTest]::SendChord(0x46)) { throw 'Windows did not accept the Ctrl+Shift+F restore input.' }
+              Start-Sleep -Seconds 1
+              if ([LedgerlineWindowTest]::IsZoomed($process.MainWindowHandle)) { throw 'Ctrl+Shift+F did not restore the Ledgerline window.' }
+              if (-not [LedgerlineWindowTest]::SendChord(0x4D)) { throw 'Windows did not accept the Ctrl+Shift+M key input.' }
+              Start-Sleep -Seconds 1
+              if (-not [LedgerlineWindowTest]::IsIconic($process.MainWindowHandle)) { throw 'Ctrl+Shift+M did not minimize the Ledgerline window.' }
+              [LedgerlineWindowTest]::ShowWindow($process.MainWindowHandle, 9) | Out-Null
+              Start-Sleep -Seconds 1
+              if ([LedgerlineWindowTest]::IsIconic($process.MainWindowHandle)) { throw 'The Ledgerline window did not restore after minimizing.' }
+            }
+            if ($scenario -like 'windows-sidebar-*') {
+              [LedgerlineWindowTest]::ShowWindow($process.MainWindowHandle, 9) | Out-Null
+              $windowWidth = switch ($scenario) {
+                'windows-sidebar-wide' { 1440 }
+                'windows-sidebar-medium' { 900 }
+                default { 620 }
+              }
+              $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $windowHeight = [Math]::Min(850, $screen.Height)
+              $windowX = [Math]::Max(0, [int](($screen.Width - $windowWidth) / 2))
+              $windowY = [Math]::Max(0, [int](($screen.Height - $windowHeight) / 2))
+              if (-not [LedgerlineWindowTest]::MoveWindow($process.MainWindowHandle, $windowX, $windowY, $windowWidth, $windowHeight, $true)) {
+                throw "Could not resize the application for $scenario."
+              }
+              Start-Sleep -Milliseconds 700
+            } else {
+              [LedgerlineWindowTest]::ShowWindow($process.MainWindowHandle, 3) | Out-Null
+              for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                if ([LedgerlineWindowTest]::IsZoomed($process.MainWindowHandle)) { break }
+                Start-Sleep -Milliseconds 100
+              }
+              if (-not [LedgerlineWindowTest]::IsZoomed($process.MainWindowHandle)) { throw "The application window did not maximize for $scenario." }
+            }
+            [LedgerlineWindowTest]::SetForegroundWindow($process.MainWindowHandle) | Out-Null
+            Start-Sleep -Seconds 3
+            $windowRect = [LedgerlineWindowTest+Rect]::new()
+            if (-not [LedgerlineWindowTest]::GetWindowRect($process.MainWindowHandle, [ref]$windowRect)) {
+              throw "Could not inspect the Ledgerline window for $scenario."
+            }
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            # Require distinct client-area pixels so a blank Flutter window fails CI.
+            $uiRendered = $false
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+              $bitmap = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+              $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+              $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+              $colors = [System.Collections.Generic.HashSet[int]]::new()
+              for ($y = [Math]::Max(0, $windowRect.Top + 24); $y -lt [Math]::Min($bounds.Height, $windowRect.Bottom - 20); $y += 8) {
+                for ($x = [Math]::Max(0, $windowRect.Left + 8); $x -lt [Math]::Min($bounds.Width, $windowRect.Right - 8); $x += 8) {
+                  [void]$colors.Add($bitmap.GetPixel($x, $y).ToArgb())
+                }
+              }
+              if ($colors.Count -ge 12) { $uiRendered = $true; break }
+              if ($attempt -lt 19) {
+                $graphics.Dispose()
+                $bitmap.Dispose()
+                Start-Sleep -Seconds 1
+                $process.Refresh()
+                if ($process.HasExited) { throw "Ledgerline exited before rendering $scenario." }
+              }
+            }
+            if (-not $uiRendered) {
+              $diagnosticPath = Join-Path $evidenceDirectory ($scenario + '-diagnostic.png')
+              $bitmap.Save($diagnosticPath, [System.Drawing.Imaging.ImageFormat]::Png)
+              Write-Host "Rendered-color check found $($colors.Count) distinct colors for $scenario. Diagnostic screenshot: $diagnosticPath"
+              $graphics.Dispose()
+              $bitmap.Dispose()
+              throw "Ledgerline window stayed blank instead of rendering $scenario."
+            }
+            $bitmap.Save((Join-Path $evidenceDirectory ($scenario + '.png')), [System.Drawing.Imaging.ImageFormat]::Png)
+            $graphics.Dispose()
+            $bitmap.Dispose()
+            $process.CloseMainWindow() | Out-Null
+            if (-not $process.WaitForExit(10000)) { throw "Ledgerline did not close cleanly after capturing $scenario." }
+            $process.Dispose()
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ledgerline-windows-installer
+          path: installer/output/ledgerline-windows-setup.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ledgerline-ui-evidence
+          path: ui-evidence/*
+          if-no-files-found: warn
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [analyze, test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Android runner
+        run: flutter create --platforms=android --project-name=ledgerline --org=com.ledgerline .
+      - name: Configure Android network and biometric authentication
+        run: python3 tool/patch_android_manifest.py
+      - name: Resolve dependencies
+        run: flutter pub get
+      - name: Read application version
+        shell: bash
+        run: |
+          app_version="$(sed -n 's/^version: //p' pubspec.yaml | head -n1 | cut -d+ -f1)"
+          echo "APP_VERSION=$app_version" >> "$GITHUB_ENV"
+      - name: Build Android APK
+        run: flutter build apk --release --dart-define=APP_VERSION=$APP_VERSION
+      - name: Prepare release APK
+        run: |
+          mkdir -p release-assets
+          cp build/app/outputs/flutter-apk/app-release.apk release-assets/ledgerline-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ledgerline-android-apk
+          path: release-assets/ledgerline-android.apk
+          if-no-files-found: error
+
+
+  android-release-native:
+    name: Run published Ledgerline APK on Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Verify and download the exact released APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          apk=ledgerline-android.apk
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.7.0-beta.1")
+          asset=$(jq -c --arg name "$apk" '.assets[] | select(.name == $name)' <<<"$release")
+          test "$(jq -r .tag_name <<<"$release")" = v0.7.0-beta.1
+          digest=$(jq -r .digest <<<"$asset")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          curl -fsSL --retry 3 "$(jq -r .browser_download_url <<<"$asset")" -o "$apk"
+          printf '%s  %s\n' "${digest#sha256:}" "$apk" | sha256sum --check
+          sha256sum "$apk" | tee proof/apk.sha256
+      - name: Prepare clean Android x86_64 device
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-ledgerline-qa-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          sdkmanager 'system-images;android-35;google_apis;x86_64'
+          echo no | avdmanager create avd --force --name ledgerline-qa --package 'system-images;android-35;google_apis;x86_64'
+          emulator -avd ledgerline-qa -no-window -gpu swiftshader_indirect -no-boot-anim -no-audio -no-snapshot -no-metrics >proof/emulator.log 2>&1 &
+          timeout 150 adb wait-for-device
+          for attempt in $(seq 1 75); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb shell wm size 1080x1920
+          adb shell wm density 270
+          adb shell cmd connectivity airplane-mode enable
+      - name: Install released APK and verify offline setup, dashboard, and persisted profile
+        run: |
+          set -euo pipefail
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          "$aapt" dump badging ledgerline-android.apk >proof/apk-info.txt
+          export QA_PACKAGE=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" proof/apk-info.txt)
+          export QA_ACTIVITY=$(sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p" proof/apk-info.txt)
+          [[ "$QA_PACKAGE" =~ ^com\.ledgerline\. ]]
+          [[ "$QA_ACTIVITY" =~ ^com\.ledgerline\. ]]
+          grep -F "versionName='0.7.0-beta.1'" proof/apk-info.txt
+          grep "native-code:.*x86_64" proof/apk-info.txt
+          adb install ledgerline-android.apk
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess, time, xml.etree.ElementTree as ET
+          proof=pathlib.Path("proof")
+          package=os.environ["QA_PACKAGE"]
+          activity=os.environ["QA_ACTIVITY"]
+          def adb(*args):
+              return subprocess.check_output(["adb",*args],timeout=25)
+          def screen(label):
+              (proof/(label+".png")).write_bytes(adb("exec-out","screencap","-p"))
+          def visible(label):
+              adb("shell","uiautomator","dump","/sdcard/ledgerline-qa.xml")
+              raw=adb("exec-out","cat","/sdcard/ledgerline-qa.xml")
+              (proof/(label+".xml")).write_bytes(raw)
+              return list(ET.fromstring(raw).iter("node"))
+          def value(n):
+              return " ".join(n.get(k,"") for k in ("text","content-desc")).strip()
+          def find(pred,label,tries=12):
+              for _ in range(tries):
+                  try:
+                      for node in visible(label):
+                          if pred(node): return node
+                  except (subprocess.SubprocessError, ET.ParseError):
+                      pass
+                  time.sleep(1)
+              screen(label+"-failed")
+              raise AssertionError(label)
+          def tap(node):
+              x1,y1,x2,y2=map(int,re.findall(r"\d+",node.get("bounds","")))
+              adb("shell","input","tap",str((x1+x2)//2),str((y1+y2)//2))
+          def start():
+              result=adb("shell","am","start","-W","-n",package+"/"+activity).decode()
+              assert "Status: ok" in result, result
+          def wait_text(text,label):
+              return find(lambda n: text.casefold() in value(n).casefold(),label)
+          start()
+          wait_text("Set up your business","first-run")
+          screen("first-run")
+          name=find(lambda n: n.get("class")=="android.widget.EditText" and "business name" in value(n).casefold(),"business-name")
+          tap(name)
+          adb("shell","input","text","QA%sCorner%sShop")
+          adb("shell","input","keyevent","4")
+          for _ in range(4):
+              matches=[n for n in visible("setup-finish") if "finish setup" in value(n).casefold() and n.get("clickable")=="true" and n.get("enabled")=="true"]
+              if matches:
+                  tap(matches[0])
+                  break
+              adb("shell","input","swipe","550","1520","550","680","450")
+          else:
+              screen("missing-finish-button")
+              raise AssertionError("Finish setup action not visible after scrolling")
+          wait_text("Your books, at a glance","dashboard")
+          screen("dashboard")
+          adb("shell","am","force-stop",package)
+          start()
+          wait_text("Your books, at a glance","dashboard-after-relaunch")
+          if any("set up your business" in value(n).casefold() for n in visible("setup-not-repeated")):
+              raise AssertionError("First-run state was not persisted")
+          screen("dashboard-after-relaunch")
+          print("PASS: published Android APK installed; offline first-run setup, dashboard, and completion persistence on process relaunch verified",flush=True)
+          PY
+      - name: Collect Android runtime evidence
+        if: always()
+        run: |
+          mkdir -p proof
+          adb logcat -d -t 400 -s AndroidRuntime Flutter flutter >proof/android-runtime.log 2>&1 || true
+      - name: Upload synthetic Android QA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ledgerline-android-native-evidence
+          path: proof/
+          retention-days: 7
