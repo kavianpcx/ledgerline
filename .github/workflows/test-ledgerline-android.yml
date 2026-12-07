@@ -1,0 +1,151 @@
+name: Ledgerline native published Android QA
+on:
+  push:
+    branches: ['test/ledgerline-release-qa-20261208']
+    paths: ['.github/workflows/test-ledgerline-android.yml']
+permissions:
+  contents: read
+jobs:
+  android-release-native:
+    name: Run published Ledgerline APK on Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Verify and download the exact released APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          apk=ledgerline-android.apk
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.7.0-beta.1")
+          asset=$(jq -c --arg name "$apk" '.assets[] | select(.name == $name)' <<<"$release")
+          test "$(jq -r .tag_name <<<"$release")" = v0.7.0-beta.1
+          digest=$(jq -r .digest <<<"$asset")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          curl -fsSL --retry 3 "$(jq -r .browser_download_url <<<"$asset")" -o "$apk"
+          printf '%s  %s\n' "${digest#sha256:}" "$apk" | sha256sum --check
+          sha256sum "$apk" | tee proof/apk.sha256
+          old_asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.6.0-beta.1" --jq '.assets[] | select(.name=="ledgerline-android.apk")')
+          old_digest=$(jq -r .digest <<<"$old_asset")
+          [[ "$old_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          curl -fsSL --retry 3 "$(jq -r .browser_download_url <<<"$old_asset")" -o prior-ledgerline.apk
+          printf '%s  %s\n' "${old_digest#sha256:}" prior-ledgerline.apk | sha256sum --check
+          apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          test -x "$apksigner"
+          "$apksigner" verify --print-certs prior-ledgerline.apk >proof/prior-signature.txt
+          "$apksigner" verify --print-certs "$apk" >proof/current-signature.txt
+          old=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' proof/prior-signature.txt)
+          current=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' proof/current-signature.txt)
+          test -n "$old" && test -n "$current"
+          printf 'v0.6.0-beta.1 signer SHA256=%s\nv0.7.0-beta.1 signer SHA256=%s\n' "$old" "$current" | tee proof/signer-continuity.txt
+          if [[ "$old" == "$current" ]]; then echo 'APK signing certificate identity is unchanged'; else echo 'APK signing certificate identity differs; ordinary same-package OTA upgrade needs verification'; fi
+      - name: Prepare clean Android x86_64 device
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-ledgerline-qa-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          sdkmanager 'system-images;android-35;google_apis;x86_64'
+          echo no | avdmanager create avd --force --name ledgerline-qa --package 'system-images;android-35;google_apis;x86_64'
+          emulator -avd ledgerline-qa -no-window -gpu swiftshader_indirect -no-boot-anim -no-audio -no-snapshot -no-metrics >proof/emulator.log 2>&1 &
+          timeout 150 adb wait-for-device
+          for attempt in $(seq 1 75); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb shell wm size 1080x1920
+          adb shell wm density 270
+          adb shell cmd connectivity airplane-mode enable
+      - name: Install released APK and verify offline setup, dashboard, and persisted profile
+        run: |
+          set -euo pipefail
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          "$aapt" dump badging ledgerline-android.apk >proof/apk-info.txt
+          export QA_PACKAGE=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" proof/apk-info.txt)
+          export QA_ACTIVITY=$(sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p" proof/apk-info.txt)
+          [[ "$QA_PACKAGE" =~ ^com\.ledgerline\. ]]
+          [[ "$QA_ACTIVITY" =~ ^com\.ledgerline\. ]]
+          grep -F "versionName='0.7.0-beta.1'" proof/apk-info.txt
+          grep "native-code:.*x86_64" proof/apk-info.txt
+          adb install ledgerline-android.apk
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess, time, xml.etree.ElementTree as ET
+          proof=pathlib.Path("proof")
+          package=os.environ["QA_PACKAGE"]
+          activity=os.environ["QA_ACTIVITY"]
+          def adb(*args):
+              return subprocess.check_output(["adb",*args],timeout=25)
+          def screen(label):
+              (proof/(label+".png")).write_bytes(adb("exec-out","screencap","-p"))
+          def visible(label):
+              adb("shell","uiautomator","dump","/sdcard/ledgerline-qa.xml")
+              raw=adb("exec-out","cat","/sdcard/ledgerline-qa.xml")
+              (proof/(label+".xml")).write_bytes(raw)
+              return list(ET.fromstring(raw).iter("node"))
+          def value(n):
+              return " ".join(n.get(k,"") for k in ("text","content-desc")).strip()
+          def find(pred,label,tries=12):
+              for _ in range(tries):
+                  try:
+                      for node in visible(label):
+                          if pred(node): return node
+                  except (subprocess.SubprocessError, ET.ParseError):
+                      pass
+                  time.sleep(1)
+              screen(label+"-failed")
+              raise AssertionError(label)
+          def tap(node):
+              x1,y1,x2,y2=map(int,re.findall(r"\d+",node.get("bounds","")))
+              adb("shell","input","tap",str((x1+x2)//2),str((y1+y2)//2))
+          def start():
+              result=adb("shell","am","start","-W","-n",package+"/"+activity).decode()
+              assert "Status: ok" in result, result
+          def wait_text(text,label):
+              return find(lambda n: text.casefold() in value(n).casefold(),label)
+          start()
+          wait_text("Set up your business","first-run")
+          screen("first-run")
+          name=find(lambda n: n.get("class")=="android.widget.EditText" and "business name" in value(n).casefold(),"business-name")
+          tap(name)
+          adb("shell","input","text","QA%sCorner%sShop")
+          adb("shell","input","keyevent","4")
+          for _ in range(4):
+              matches=[n for n in visible("setup-finish") if "finish setup" in value(n).casefold() and n.get("clickable")=="true" and n.get("enabled")=="true"]
+              if matches:
+                  tap(matches[0])
+                  break
+              adb("shell","input","swipe","550","1520","550","680","450")
+          else:
+              screen("missing-finish-button")
+              raise AssertionError("Finish setup action not visible after scrolling")
+          wait_text("Your books, at a glance","dashboard")
+          screen("dashboard")
+          adb("shell","am","force-stop",package)
+          start()
+          wait_text("Your books, at a glance","dashboard-after-relaunch")
+          if any("set up your business" in value(n).casefold() for n in visible("setup-not-repeated")):
+              raise AssertionError("First-run state was not persisted")
+          screen("dashboard-after-relaunch")
+          print("PASS: published Android APK installed; offline first-run setup, dashboard, and completion persistence on process relaunch verified",flush=True)
+          PY
+      - name: Collect Android runtime evidence
+        if: always()
+        run: |
+          mkdir -p proof
+          adb logcat -d -t 400 -s AndroidRuntime Flutter flutter >proof/android-runtime.log 2>&1 || true
+      - name: Upload synthetic Android QA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ledgerline-android-native-evidence
+          path: proof/
+          retention-days: 7
