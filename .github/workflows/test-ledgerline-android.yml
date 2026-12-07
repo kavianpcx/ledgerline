@@ -15,7 +15,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - name: Expose the official Android tooling already installed on the runner
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          test -x "$sdk/cmdline-tools/latest/bin/sdkmanager"
+          printf '%s\n' "$sdk/cmdline-tools/latest/bin" "$sdk/platform-tools" "$sdk/emulator" >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
       - name: Verify and download the exact released APK
         env:
           GH_TOKEN: ${{ github.token }}
@@ -76,6 +82,17 @@ jobs:
           [[ "$QA_ACTIVITY" =~ ^com\.ledgerline\. ]]
           grep -F "versionName='0.7.0-beta.1'" proof/apk-info.txt
           grep "native-code:.*x86_64" proof/apk-info.txt
+          adb install prior-ledgerline.apk
+          if result=$(adb install -r ledgerline-android.apk 2>&1); then
+            printf '%s\n' "$result" | tee proof/android-in-place-upgrade.txt
+            echo 'PASS: Android accepted the published in-place update'
+          else
+            printf '%s\n' "$result" | tee proof/android-in-place-upgrade.txt
+            grep -Eq 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match' proof/android-in-place-upgrade.txt
+            echo 'CONFIRMED: Android rejected in-place update between the two released APKs due to signer identity'
+          fi
+          # Reset only this fresh test emulator; it contains no real ledger.
+          adb uninstall "$QA_PACKAGE"
           adb install ledgerline-android.apk
           python3 - <<'PY'
           import os, pathlib, re, subprocess, time, xml.etree.ElementTree as ET
