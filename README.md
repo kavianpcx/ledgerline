@@ -1,10 +1,12 @@
 # Ledgerline
 
-Ledgerline is an offline-first accounting and store-management app for Windows and Android. The current prerelease target is **0.7.0-beta.1**. It is a single-device product; local business data stays on the device and no online account is required.
+Ledgerline is an offline-first accounting and store-management app for Windows and Android. The current prerelease target is **0.7.0-beta.2**. It is a single-device product; local business data stays on the device and no online account is required.
 
 The product requirements are in [docs/PRODUCT_SPECIFICATION.md](docs/PRODUCT_SPECIFICATION.md). Current implementation and test limits are in [docs/PRODUCT_AUDIT.md](docs/PRODUCT_AUDIT.md).
 
 ## What is in this build
+
+**0.7.0-beta.2:** Windows keyboard users can dismiss a searchable dropdown with Escape and continue from its trigger, without tabbing back through the form. This prerelease is prepared for Windows only; it does not offer a new Android APK or migrate any installed Android data.
 
 - First-run setup for business name, type, country, language, and base accounting currency. Existing ledger amounts require explicit currency confirmation and are never converted by setup.
 - Double-entry bookkeeping, products and inventory, reviewed CSV/XLSX product import, sales invoices, POS checkout, receipts, returns, and local SQLite backups.

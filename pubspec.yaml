@@ -1,7 +1,7 @@
 name: ledgerline
 description: Offline-first double-entry accounting for Windows and Android.
 publish_to: "none"
-version: 0.7.0-beta.1+1
+version: 0.7.0-beta.2+2
 
 environment:
   sdk: ">=3.10.0 <4.0.0"
