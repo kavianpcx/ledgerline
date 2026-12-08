@@ -1090,6 +1090,29 @@ void main() {
     expect((await restored.handle.query('journal_entries')), hasLength(1));
   });
 
+  test('mobile backup bytes preserve the ledger and leave no cached export', () async {
+    final cache = await Directory.systemTemp.createTemp('ledgerline-export-test-');
+    addTearDown(() => cache.delete(recursive: true));
+    final database = await LedgerDatabase.openInMemory();
+    addTearDown(database.close);
+    final repository = LedgerRepository(database);
+    await repository.initialize();
+    await repository.saveAppSettings(
+      (await repository.loadAppSettings()).copyWith(businessName: 'Mobile Books'),
+    );
+
+    final bytes = await repository.exportBackupBytes(cache);
+    expect(await cache.list().toList(), isEmpty);
+    await expectLater(repository.exportBackupBytes(cache, maxBytes: 1), throwsStateError);
+    expect(await cache.list().toList(), isEmpty);
+
+    final file = File('${cache.path}${Platform.pathSeparator}saved.sqlite');
+    await file.writeAsBytes(bytes);
+    final restored = await LedgerDatabase.open(file.path);
+    addTearDown(restored.close);
+    expect((await LedgerRepository(restored).loadAppSettings()).businessName, 'Mobile Books');
+  });
+
   test('restores a validated backup and keeps the previous ledger for recovery', () async {
     final directory = await Directory.systemTemp.createTemp('ledgerline-restore-');
     addTearDown(() => directory.delete(recursive: true));

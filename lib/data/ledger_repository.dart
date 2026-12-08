@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
@@ -2816,6 +2817,25 @@ class LedgerRepository {
     if (await file.exists()) await file.delete();
     final normalizedPath = file.absolute.path.replaceAll("'", "''");
     await _database.handle.execute("VACUUM INTO '$normalizedPath'");
+  }
+
+  /// Stages a consistent snapshot in app-private cache for mobile file pickers.
+  /// The picker copies all bytes across a channel; bound the size before reading.
+  Future<Uint8List> exportBackupBytes(
+    Directory temporaryDirectory, {
+    int maxBytes = 16 * 1024 * 1024,
+  }) async {
+    final staging = await temporaryDirectory.createTemp('ledgerline-export-');
+    try {
+      final snapshot = File(p.join(staging.path, 'backup.sqlite'));
+      await exportBackup(snapshot.path);
+      if (await snapshot.length() > maxBytes) {
+        throw StateError('Backup is too large for the mobile save dialog.');
+      }
+      return await snapshot.readAsBytes();
+    } finally {
+      await staging.delete(recursive: true);
+    }
   }
 
   Future<void> close() => _database.close();
