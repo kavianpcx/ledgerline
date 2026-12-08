@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'navigation_presentation.dart';
@@ -646,15 +647,25 @@ class _LedgerHomePageState extends State<LedgerHomePage> {
   }
 
   Future<void> _exportBackup() async {
-    final destination = await FilePicker.platform.saveFile(
-      dialogTitle: tr(context, 'exportBackup'),
-      fileName: 'ledgerline-backup.sqlite',
-      type: FileType.custom,
-      allowedExtensions: const ['sqlite', 'db'],
-    );
-    if (destination == null || !mounted) return;
     try {
-      await widget.repository.exportBackup(destination);
+      final mobile = io.Platform.isAndroid || io.Platform.isIOS;
+      final bytes = mobile
+          ? await widget.repository.exportBackupBytes(
+              await getTemporaryDirectory(),
+            )
+          : null;
+      if (!mounted) return;
+      final destination = await FilePicker.platform.saveFile(
+        dialogTitle: tr(context, 'exportBackup'),
+        fileName: 'ledgerline-backup.sqlite',
+        type: FileType.custom,
+        allowedExtensions: const ['sqlite', 'db'],
+        bytes: bytes,
+      );
+      if (destination == null || !mounted) return;
+      // The mobile picker has already written the bytes through the system's
+      // document provider. Its result need not be a writable filesystem path.
+      if (!mobile) await widget.repository.exportBackup(destination);
       if (mounted) _notify(tr(context, 'backupSaved'));
     } on Object catch (error) {
       if (mounted) _notify('${tr(context, 'errorCouldNotSave')}: $error');
