@@ -65,14 +65,3 @@ mkdir -p "$(dirname "$2")"
 mv -- "$scratch/ledgerline-android.apk" "$2"
 printf 'Verified Android distribution certificate SHA-256: %s\n' "$expected"
 sha256sum "$2"
- || [[ "${#fingerprints[@]}" != 1 || "${fingerprints[0],,}" != "$expected" ]]; then
-  echo 'Android signing certificate does not match the explicitly configured distribution identity.' >&2
-  printf 'Expected public certificate SHA-256: %s\n' "$expected" >&2
-  printf 'APK verification output (public certificate metadata only):\n%s\n' "$report" >&2
-  exit 2
-fi
-
-mkdir -p "$(dirname "$2")"
-mv -- "$scratch/ledgerline-android.apk" "$2"
-printf 'Verified Android distribution certificate SHA-256: %s\n' "$expected"
-sha256sum "$2"
