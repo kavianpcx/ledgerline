@@ -80,7 +80,7 @@ jobs:
           Map<String,Object> asset(String version,String name) => {
             'name':name,
             'state':'uploaded',
-            'digest':'sha256:NaN',
+            'digest':'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
             'browser_download_url':'https://github.com/kavianpcx/ledgerline/releases/download/$version/$name',
           };
           
