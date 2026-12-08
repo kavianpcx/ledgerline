@@ -1,0 +1,62 @@
+name: Ledgerline beta.2 exact source verification
+on:
+  push:
+    branches: ['test/ledgerline-windows-daily-20261208']
+    paths: ['.github/workflows/qa-ledgerline-beta2-source.yml']
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6998e3f32f4b58395731889bd69782b19c9d7a32
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Resolve dependencies
+        run: flutter pub get
+      - name: Analyze
+        run: flutter analyze
+
+  test:
+    needs: analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        test_file:
+          - test/accounting_engine_test.dart
+          - test/money_test.dart
+          - test/ledger_repository_test.dart
+          - test/product_import_test.dart
+          - test/pos_checkout_test.dart
+          - test/widget_test.dart
+          - test/desktop_navigation_test.dart
+          - test/update_service_test.dart
+          - test/searchable_select_test.dart
+          - test/settings_control_center_test.dart
+          - test/calculator_and_market_rates_test.dart
+          - test/security_service_test.dart
+          - test/security_lock_page_test.dart
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6998e3f32f4b58395731889bd69782b19c9d7a32
+          persist-credentials: false
+      - name: Install Linux window dependencies
+        run: sudo apt-get update && sudo apt-get install --yes pkg-config libgtk-3-dev libx11-dev libxi-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Resolve dependencies
+        run: flutter pub get
+      - name: Test ${{ matrix.test_file }}
+        run: flutter test ${{ matrix.test_file }} --reporter expanded --timeout 120s
+
