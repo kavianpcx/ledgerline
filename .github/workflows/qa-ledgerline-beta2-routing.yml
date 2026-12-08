@@ -1,0 +1,111 @@
+name: Ledgerline platform-specific prerelease routing fixture
+on:
+  push:
+    branches: ['test/ledgerline-windows-daily-20261208']
+    paths: ['.github/workflows/qa-ledgerline-beta2-routing.yml']
+permissions:
+  contents: read
+jobs:
+  routing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6998e3f32f4b58395731889bd69782b19c9d7a32
+      - name: Install Linux window dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libx11-dev libxi-dev pkg-config
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Exercise actual updater selection with captured-shape API fixture only
+        run: |
+          cat > test/qa_windows_release_routing_test.dart <<'DART'
+          import 'dart:async';
+          import 'dart:convert';
+          import 'dart:io';
+          import 'package:flutter_test/flutter_test.dart';
+          import 'package:ledgerline/services/update_service.dart';
+          
+          class _Headers implements HttpHeaders {
+            @override
+            void set(String name, Object value, {bool preserveHeaderCase = false}) {}
+            @override
+            dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+          }
+          
+          class _Response extends Stream<List<int>> implements HttpClientResponse {
+            _Response(this.body);
+            final List<int> body;
+            @override
+            int get statusCode => 200;
+            @override
+            StreamSubscription<List<int>> listen(void Function(List<int>)? onData, {Function? onError, void Function()? onDone, bool? cancelOnError}) =>
+              Stream<List<int>>.value(body).listen(onData, onError:onError, onDone:onDone, cancelOnError:cancelOnError);
+            @override
+            dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+          }
+          
+          class _Request implements HttpClientRequest {
+            _Request(this.body);
+            final List<int> body;
+            @override
+            final HttpHeaders headers = _Headers();
+            @override
+            bool followRedirects = true;
+            @override
+            Future<HttpClientResponse> close() async => _Response(body);
+            @override
+            dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+          }
+          
+          class _Client implements HttpClient {
+            _Client(this.body);
+            final List<int> body;
+            @override
+            Duration? connectionTimeout;
+            @override
+            Future<HttpClientRequest> getUrl(Uri url) async {
+              expect(url.host, 'api.github.com');
+              expect(url.path, '/repos/kavianpcx/ledgerline/releases');
+              return _Request(body);
+            }
+            @override
+            void close({bool force=false}) {}
+            @override
+            dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+          }
+          
+          Map<String,Object> asset(String version,String name) => {
+            'name':name,
+            'state':'uploaded',
+            'digest':'sha256:NaN',
+            'browser_download_url':'https://github.com/kavianpcx/ledgerline/releases/download/$version/$name',
+          };
+          
+          void main() {
+            test('beta.1 Windows finds Windows-only beta.2; Android does not', () async {
+              const old='v0.7.0-beta.1', next='v0.7.0-beta.2';
+              const exe='ledgerline-windows-setup.exe', apk='ledgerline-android.apk';
+              final encoded=utf8.encode(jsonEncode([
+                {'tag_name':next,'prerelease':true,'draft':false,'assets':[asset(next,exe)]},
+                {'tag_name':old,'prerelease':true,'draft':false,'assets':[asset(old,exe),asset(old,apk)]},
+              ]));
+              await HttpOverrides.runZoned(() async {
+                const service=UpdateService();
+                final upgrade=await service.checkForUpdate(currentVersion:'0.7.0-beta.1');
+                expect(upgrade?.version,next);
+                expect(upgrade?.downloadUrl,endsWith('$next/$exe'));
+                expect(upgrade?.sha256,'a'*64);
+                expect(upgrade?.isAndroidApk,isFalse);
+                expect(await service.checkForUpdate(currentVersion:'0.7.0-beta.1',android:true),isNull);
+                final olderAndroid=await service.checkForUpdate(currentVersion:'0.6.0-beta.1',android:true);
+                expect(olderAndroid?.version,old);
+                expect(olderAndroid?.isAndroidApk,isTrue);
+                expect(await service.checkForUpdate(currentVersion:'0.6.0'),isNull);
+              },createHttpClient:(_)=>_Client(encoded));
+            });
+          }
+          DART
+          flutter test test/update_service_test.dart test/qa_windows_release_routing_test.dart test/searchable_select_test.dart
