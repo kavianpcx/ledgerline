@@ -1,0 +1,164 @@
+name: Ledgerline native Android backup QA
+on:
+  push:
+    branches: ['test/ledgerline-native-backup-20261208']
+    paths: ['.github/workflows/qa-native-backup.yml']
+permissions:
+  contents: read
+jobs:
+  native-backup:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    steps:
+      - name: Enable hardware acceleration and launch clean API 32 emulator
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/ledgerline-proof"
+          proof="$RUNNER_TEMP/ledgerline-proof"
+          stat /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdk="$ANDROID_HOME"
+          cli="$sdk/cmdline-tools/latest/bin"
+          "$sdk/emulator/emulator" -accel-check
+          package='system-images;android-32;google_apis;x86_64'
+          timeout 150 "$cli/sdkmanager" --install "$package"
+          "$cli/avdmanager" create avd --force --name ledgerline-native --package "$package" --device pixel_5 <<< no
+          nohup "$sdk/emulator/emulator" -avd ledgerline-native -accel on -no-window -gpu swiftshader_indirect -no-audio -no-snapshot -no-boot-anim -no-metrics >"$proof/emulator.log" 2>&1 </dev/null &
+          echo "$!" >"$proof/emulator.pid"
+          "$sdk/platform-tools/adb" start-server
+          timeout 100 "$sdk/platform-tools/adb" wait-for-device
+          for i in {1..45}; do
+            if [[ "$(timeout 5 "$sdk/platform-tools/adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]]; then exit 0; fi
+            if ! kill -0 "$(cat "$proof/emulator.pid")"; then tail -150 "$proof/emulator.log"; exit 1; fi
+            sleep 2
+          done
+          tail -150 "$proof/emulator.log"
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          ref: 80355823b602bf5b96571e5689199b93512694c2
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build exact draft source APK, no release or production signer
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 80355823b602bf5b96571e5689199b93512694c2
+          flutter create --platforms=android --project-name=ledgerline --org=com.ledgerline .
+          python3 tool/patch_android_manifest.py
+          flutter pub get
+          flutter build apk --release --target-platform android-x64
+          sha256sum build/app/outputs/flutter-apk/app-release.apk | tee "$RUNNER_TEMP/ledgerline-proof/test-apk.sha256"
+      - name: Export synthetic ledger using native picker, verify file, and restore
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PROOF="$RUNNER_TEMP/ledgerline-proof"
+          export APK=build/app/outputs/flutter-apk/app-release.apk
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          "$aapt" dump badging "$APK" >"$PROOF/apk-info.txt"
+          adb install "$APK"
+          adb shell input keyevent 82
+          adb shell wm size 1080x2100
+          adb shell wm density 240
+          python3 - <<'PY'
+          import os,pathlib,re,sqlite3,subprocess,time,xml.etree.ElementTree as ET
+          proof=pathlib.Path(os.environ['PROOF'])
+          a=(proof/'apk-info.txt').read_text()
+          pkg=re.search(r"^package: name='([^']+)'",a,re.M)[1]
+          activity=re.search(r"^launchable-activity: name='([^']+)'",a,re.M)[1]
+          assert pkg.startswith('com.ledgerline.')
+          def adb(*args): return subprocess.check_output(['adb',*args],timeout=18)
+          def nodes():
+              adb('shell','uiautomator','dump','/sdcard/qa-tree.xml')
+              raw=adb('exec-out','cat','/sdcard/qa-tree.xml')
+              (proof/'last-screen.xml').write_bytes(raw)
+              return list(ET.fromstring(raw).iter('node'))
+          def label(n): return (n.get('text','')+' '+n.get('content-desc','')).strip()
+          def find(needle, *, clickable=False, exact=False, scroll=False, tries=8):
+              for _ in range(tries):
+                  matches=[n for n in nodes() if (label(n).lower()==needle.lower() if exact else needle.lower() in label(n).lower()) and (not clickable or n.get('clickable')=='true') and n.get('enabled')!='false']
+                  if matches: return matches[-1]
+                  if scroll: adb('shell','input','swipe','540','1610','540','630','450')
+                  else: time.sleep(1)
+              raise AssertionError('Visible control missing: '+needle)
+          def act(needle, **kwargs):
+              n=find(needle, **kwargs)
+              x1,y1,x2,y2=map(int,re.findall(r'\d+',n.get('bounds','')))
+              assert x2>x1 and y2>y1, n.attrib
+              adb('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2))
+              time.sleep(0.65)
+          def screenshot(name): (proof/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
+          def start():
+              blob=adb('shell','am','start','-W','-n',pkg+'/'+activity).decode()
+              assert 'Status: ok' in blob,blob
+          def new_profile(name):
+              start()
+              find('Set up your business')
+              act('Business name')
+              adb('shell','input','text',name)
+              adb('shell','input','keyevent','4')
+              act('Finish setup',scroll=True)
+              find('Your books, at a glance')
+          def backup_page(action):
+              act('Settings', clickable=True)
+              try:
+                  act('Database backup', exact=True, tries=3)
+              except AssertionError:
+                  pass
+              act(action,exact=True,scroll=True)
+          new_profile('AndroidQABefore')
+          backup_page('Export backup')
+          screenshot('export-picker')
+          act('Save',exact=True)
+          find('Database backup saved')
+          screenshot('export-saved')
+          exported=adb('shell','find','/sdcard/Download','/sdcard/Documents','-name','ledgerline-backup.sqlite').decode().strip().splitlines()
+          assert len(exported)==1,exported
+          out=proof/'synthetic-export.sqlite'
+          adb('pull',exported[0],str(out))
+          with sqlite3.connect(out) as db:
+              assert db.execute('pragma integrity_check').fetchone()==('ok',)
+              rows=db.execute('select * from app_settings').fetchall()
+              assert any('AndroidQABefore' in tuple(map(str,r)) for r in rows),rows
+          print('VERIFIED: native picker wrote external SQLite with integrity ok and expected synthetic profile.',flush=True)
+          # Only the test installation on the brand-new disposable CI emulator.
+          assert adb('shell','pm','clear',pkg).decode().strip()=='Success'
+          new_profile('AndroidQAAfter')
+          backup_page('Restore backup')
+          screenshot('restore-picker')
+          act('ledgerline-backup.sqlite')
+          find('This replaces the current books')
+          act('Restore backup',clickable=True,exact=True)
+          find('Backup restored')
+          screenshot('restore-complete')
+          adb('shell','am','force-stop',pkg)
+          start()
+          act('Settings',clickable=True)
+          find('AndroidQABefore',scroll=True)
+          screenshot('restored-profile-after-relaunch')
+          print('VERIFIED: app restored the chosen local export and profile survived process restart.',flush=True)
+          PY
+      - name: Collect bounded emulator evidence
+        if: always()
+        shell: bash
+        run: |
+          proof="$RUNNER_TEMP/ledgerline-proof"
+          mkdir -p "$proof"
+          timeout 8 adb devices -l >"$proof/adb-devices.log" 2>&1 || true
+          timeout 10 adb logcat -d -t 200 -s AndroidRuntime flutter >"$proof/android.log" 2>&1 || true
+          timeout 8 adb exec-out screencap -p >"$proof/final.png" 2>/dev/null || true
+          test ! -f "$proof/emulator.log" || tail -120 "$proof/emulator.log"
+      - name: Upload synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ledgerline-native-backup-proof
+          path: ${{ runner.temp }}/ledgerline-proof/
+          retention-days: 7
