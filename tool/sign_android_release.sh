@@ -54,7 +54,7 @@ if printf '%s\n' "$report" | grep -Eiq '^[[:space:]]*(V[0-9.]+[[:space:]]+)?Sign
   exit 2
 fi
 mapfile -t fingerprints < <(printf '%s\n' "$report" | sed -nE 's/^[[:space:]]*(V[0-9.]+[[:space:]]+)?Signer([[:space:]]+#[0-9]+|:)[[:space:]]+certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+)[[:space:]]*$/\3/p' | tr -d ':' | tr '[:upper:]' '[:lower:]' | sort -u)
-if ! printf '%s\n' "$report" | grep -Eq '^Number of signers:[[:space:]]*1[[:space:]]* != 1 || "${fingerprints[0],,}" != "$expected" ]]; then
+if ! printf '%s\n' "$report" | grep -Eq '^Number of signers:[[:space:]]*1[[:space:]]*$' || [[ "${#fingerprints[@]}" != 1 || "${fingerprints[0],,}" != "$expected" ]]; then
   echo 'Android signing certificate does not match the explicitly configured distribution identity.' >&2
   printf 'Expected public certificate SHA-256: %s\n' "$expected" >&2
   printf 'APK verification output (public certificate metadata only):\n%s\n' "$report" >&2
