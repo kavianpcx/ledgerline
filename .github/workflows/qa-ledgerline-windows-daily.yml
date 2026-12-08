@@ -219,13 +219,23 @@ jobs:
               snap('dashboard')
               setting('business_name','Synthetic Corner Shop')
               setting('business_type','services')
+          def evidence_click(fx,fy,label):
+              l,t,r,b=region()
+              assert (r-l,b-t)==(1270,870),f'Native reference geometry not present: {region()}'
+              snap(label+'-before')
+              mouse.click(l+round((r-l)*fx),t+round((b-t)*fy))
+              time.sleep(.65)
           def theme():
               go_settings()
               section('Appearance')
               before=snap('light-before')
-              tap('Dark mode','dark-toggle',exact=True)
-              time.sleep(.7)
-              snap('dark-after')
+              evidence_click(.937,.318,'toggle-dark')
+              dark=snap('dark-after')
+              from PIL import Image,ImageStat
+              light_mean=ImageStat.Stat(Image.open(before).convert('L')).mean[0]
+              dark_mean=ImageStat.Stat(Image.open(dark).convert('L')).mean[0]
+              assert dark_mean<light_mean-40,(light_mean,dark_mean)
+              print(f'Rendered light/dark brightness {light_mean:.1f} -> {dark_mean:.1f}',flush=True)
               setting('dark_mode','true')
               close()
               launch()
@@ -233,7 +243,7 @@ jobs:
               section('Appearance')
               snap('dark-after-restart')
               setting('dark_mode','true')
-              tap('Dark mode','dark-toggle-back',exact=True)
+              evidence_click(.937,.318,'toggle-light')
               setting('dark_mode','false')
           def tax():
               go_settings()
@@ -249,7 +259,7 @@ jobs:
           def lang():
               go_settings()
               section('Language & region')
-              tap('English','language-dropdown',exact=True)
+              evidence_click(.940,.304,'language-dropdown')
               find('Search languages','language-search')
               snap('opened-language-dropdown')
               mouse.press('down')
