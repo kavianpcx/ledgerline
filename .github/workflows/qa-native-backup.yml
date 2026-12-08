@@ -21,9 +21,10 @@ jobs:
           sudo chmod a+rw /dev/kvm
           sdk="$ANDROID_HOME"
           cli="$sdk/cmdline-tools/latest/bin"
-          "$sdk/emulator/emulator" -accel-check
           package='system-images;android-32;google_apis;x86_64'
-          timeout 150 "$cli/sdkmanager" --install "$package"
+          timeout 160 "$cli/sdkmanager" --install 'emulator' "$package"
+          test -x "$sdk/emulator/emulator"
+          "$sdk/emulator/emulator" -accel-check
           "$cli/avdmanager" create avd --force --name ledgerline-native --package "$package" --device pixel_5 <<< no
           nohup "$sdk/emulator/emulator" -avd ledgerline-native -accel on -no-window -gpu swiftshader_indirect -no-audio -no-snapshot -no-boot-anim -no-metrics >"$proof/emulator.log" 2>&1 </dev/null &
           echo "$!" >"$proof/emulator.pid"
