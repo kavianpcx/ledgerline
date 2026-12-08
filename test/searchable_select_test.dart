@@ -4,6 +4,36 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ledgerline/presentation/widgets/searchable_select.dart';
 
 void main() {
+  testWidgets('Escape restores focus to the dropdown trigger', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SearchableSelect<int>(
+          id: 'escape',
+          label: 'Currency',
+          searchHint: 'Search currency',
+          emptyLabel: 'No matching currencies',
+          options: const [
+            SearchableSelectOption(value: 0, label: 'USD'),
+            SearchableSelectOption(value: 1, label: 'EUR'),
+          ],
+          value: 0,
+          onChanged: (_) {},
+        ),
+      ),
+    ));
+    final trigger = find.byKey(const ValueKey('searchable-select-trigger-escape'));
+    final popup = find.byKey(const ValueKey('searchable-select-popup-escape'));
+    await tester.tap(trigger);
+    await tester.pumpAndSettle();
+    expect(popup, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(popup, findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(popup, findsOneWidget, reason: 'Escape should return keyboard focus to the dropdown trigger');
+  });
+
   testWidgets('search popup is bounded and scrolls internally', (tester) async {
     tester.view.physicalSize = const Size(800, 600);
     tester.view.devicePixelRatio = 1;

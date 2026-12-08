@@ -50,6 +50,7 @@ class SearchableSelect<T> extends StatefulWidget {
 class _SearchableSelectState<T> extends State<SearchableSelect<T>> {
   final LayerLink _layerLink = LayerLink();
   final FocusNode _searchFocus = FocusNode();
+  final FocusNode _triggerFocus = FocusNode();
   final ScrollController _listScroll = ScrollController();
   OverlayEntry? _overlayEntry;
   String _query = '';
@@ -95,6 +96,7 @@ class _SearchableSelectState<T> extends State<SearchableSelect<T>> {
       entry.dispose();
     }
     _searchFocus.dispose();
+    _triggerFocus.dispose();
     _listScroll.dispose();
     super.dispose();
   }
@@ -325,7 +327,7 @@ class _SearchableSelectState<T> extends State<SearchableSelect<T>> {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final options = _filteredOptions;
     if (event.logicalKey == LogicalKeyboardKey.escape) {
-      _closePopup();
+      _closePopup(restoreTriggerFocus: true);
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
@@ -349,7 +351,7 @@ class _SearchableSelectState<T> extends State<SearchableSelect<T>> {
     if (event.logicalKey == LogicalKeyboardKey.enter &&
         options.isNotEmpty) {
       final index = _highlightedIndex.clamp(0, options.length - 1);
-      _select(options[index]);
+      _select(options[index], restoreTriggerFocus: true);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -366,18 +368,20 @@ class _SearchableSelectState<T> extends State<SearchableSelect<T>> {
     );
   }
 
-  void _select(SearchableSelectOption<T> option) {
-    _closePopup();
+  void _select(SearchableSelectOption<T> option, {bool restoreTriggerFocus = false}) {
+    _closePopup(restoreTriggerFocus: restoreTriggerFocus);
     widget.onChanged(option.value);
   }
 
-  void _closePopup() {
+  void _closePopup({bool restoreTriggerFocus = false}) {
     final entry = _overlayEntry;
     if (entry == null) return;
     _overlayEntry = null;
     entry.remove();
     entry.dispose();
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (restoreTriggerFocus && widget.enabled) _triggerFocus.requestFocus();
+    setState(() {});
   }
 
   @override
@@ -398,6 +402,7 @@ class _SearchableSelectState<T> extends State<SearchableSelect<T>> {
           value: selected?.label,
           child: InkWell(
             key: ValueKey('searchable-select-trigger-' + widget.id),
+            focusNode: _triggerFocus,
             onTap: widget.enabled
                 ? () => _overlayEntry == null ? _openPopup() : _closePopup()
                 : null,
