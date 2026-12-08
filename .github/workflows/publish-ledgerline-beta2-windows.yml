@@ -1,0 +1,104 @@
+name: Publish tested Ledgerline Windows beta.2
+on:
+  push:
+    branches: [publish/ledgerline-v070-beta2-windows]
+    paths: [.github/workflows/publish-ledgerline-beta2-windows.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency: ledgerline-v070-beta2-windows-publication
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: '13c5cccbd8efca00477473234ea41fc963bff2b5'
+      TESTED: '6998e3f32f4b58395731889bd69782b19c9d7a32'
+      TESTED_TREE: '1d385b3f26935eb5e3914f69bd363e7f975faa7b'
+      NATIVE_RUN: '48062902138'
+      NATIVE_HEAD: '2131398c75468f9212ac4f8b23904b2b418b4b08'
+      SOURCE_RUN: '48063022104'
+      SOURCE_HEAD: '5ddd981207f295d27807be8ee95f4a71735e48ae'
+      ROUTE_RUN: '48063509009'
+      ROUTE_HEAD: 'ed0174b1d0e92ed3c69e4da7318482a96c141d0d'
+      ARTIFACT_ID: '16169815273'
+      ARTIFACT_NAME: 'ledgerline-v0.7.0-beta.2-windows-candidate'
+      ZIP_SHA: 'b878c27eaf60ccccf17cbdf9c9b0d094c7e4d5db0f63194f9f4057ed31e35abb'
+      EXE_SHA: '89e5767c96f6c3b14fd116a924d3ea92f06ebbccf9953eea165961d6b0662834'
+      TAG: v0.7.0-beta.2
+    steps:
+      - name: Gate exact source, native upgrade, test suites and routing
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/commits/main" -q .sha)" = "$SOURCE"
+          for commit in "$SOURCE" "$TESTED"; do
+            test "$(gh api "repos/$repo/commits/$commit" -q .commit.tree.sha)" = "$TESTED_TREE"
+          done
+          test "$(gh api "repos/$repo/contents/pubspec.yaml?ref=$SOURCE" -q .content | base64 -d | sed -n 's/^version: //p' | cut -d+ -f1)" = "0.7.0-beta.2"
+          gate() {
+            gh api "repos/$repo/actions/runs/$1" | jq -e --arg sha "$2" '.head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          }
+          gate "$NATIVE_RUN" "$NATIVE_HEAD"
+          gate "$SOURCE_RUN" "$SOURCE_HEAD"
+          gate "$ROUTE_RUN" "$ROUTE_HEAD"
+          gh api "repos/$repo/releases/tags/v0.7.0-beta.1" | jq -e '.draft == false and .prerelease == true and any(.assets[]; .name == "ledgerline-android.apk")'
+          test "$(gh api "repos/$repo/releases/latest" -q .tag_name)" = v0.5.0
+      - name: Retrieve and check only the exact tested Windows files
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT_ID" | jq -e --arg name "$ARTIFACT_NAME" --arg digest "sha256:$ZIP_SHA" --arg sha "$NATIVE_HEAD" --argjson run "$NATIVE_RUN" '.name == $name and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $sha and (.expired | not)'
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT_ID/zip" > tested.zip
+          printf '%s  %s\n' "$ZIP_SHA" tested.zip | sha256sum --check
+          mkdir pub
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+          import shutil
+          expected = ('ledgerline-windows-setup.exe', 'ledgerline-windows-setup.exe.sha256')
+          with ZipFile('tested.zip') as archive:
+              for name in expected:
+                  matches = [f for f in archive.infolist() if not f.is_dir() and PurePosixPath(f.filename).name == name]
+                  assert len(matches) == 1, (name, matches)
+                  with archive.open(matches[0]) as source, open(Path('pub', name), 'xb') as target:
+                      shutil.copyfileobj(source, target)
+          PY
+          printf '%s  %s\n' "$EXE_SHA" pub/ledgerline-windows-setup.exe | sha256sum --check
+          grep -Fiq -- "$EXE_SHA" pub/ledgerline-windows-setup.exe.sha256
+      - name: Publish reviewed draft as a Windows-only prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/commits/main" -q .sha)" = "$SOURCE"
+          test "$(gh api "repos/$repo/releases?per_page=100" | jq --arg tag "$TAG" 'any(.[]; .tag_name == $tag)')" = false
+          test -z "$(gh api "repos/$repo/git/matching-refs/tags/$TAG" -q '.[]|.ref')"
+          cat > notes.md <<'NOTES'
+          Windows-only prerelease: pressing Escape in a searchable dropdown now returns keyboard focus to the control, so Enter can open it again.
+          
+          The exact installer was tested over beta.1 with the same synthetic company data. No Android APK is included, and this release does not change older Android installations. Do not remove an existing Android installation to work around signing.
+          
+          Verify the installer using the accompanying SHA-256 file.
+          NOTES
+          gh release create "$TAG" pub/ledgerline-windows-setup.exe pub/ledgerline-windows-setup.exe.sha256 --repo "$repo" --target "$SOURCE" --draft --prerelease --latest=false --title "Ledgerline $TAG (Windows only)" --notes-file notes.md
+          rid="$(gh release view "$TAG" --repo "$repo" --json databaseId,isDraft,isPrerelease,targetCommitish | jq -er --arg sha "$SOURCE" 'select(.isDraft and .isPrerelease and .targetCommitish == $sha) | .databaseId')"
+          for attempt in 1 2 3 4 5; do
+            gh api "repos/$repo/releases/$rid/assets" > assets.json
+            if jq -e 'length == 2 and all(.[]; .state == "uploaded" and (.digest | type) == "string")' assets.json; then break; fi
+            sleep 3
+          done
+          jq -e 'length == 2' assets.json
+          for file in pub/*; do
+            name="${file##*/}"
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            jq -e --arg name "$name" --arg digest "$digest" 'any(.[]; .name == $name and .state == "uploaded" and .digest == $digest)' assets.json
+          done
+          test "$(gh api "repos/$repo/commits/main" -q .sha)" = "$SOURCE"
+          gh release edit "$TAG" --repo "$repo" --draft=false --prerelease --latest=false
+          gh api "repos/$repo/releases/tags/$TAG" | jq -e '.draft == false and .prerelease == true and (.assets | length == 2) and all(.assets[]; (.name | contains("android") | not))'
+          test "$(gh api "repos/$repo/releases/latest" -q .tag_name)" = v0.5.0
+          test "$(gh api "repos/$repo/commits/$TAG" -q .sha)" = "$SOURCE"
