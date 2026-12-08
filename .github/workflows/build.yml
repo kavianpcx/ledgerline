@@ -375,16 +375,53 @@ jobs:
       - name: Prepare release APK
         run: |
           mkdir -p release-assets
-          cp build/app/outputs/flutter-apk/app-release.apk release-assets/ledgerline-android.apk
+          cp build/app/outputs/flutter-apk/app-release.apk release-assets/ledgerline-android-qa.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: ledgerline-android-apk
-          path: release-assets/ledgerline-android.apk
+          name: ledgerline-android-qa-apk
+          path: release-assets/ledgerline-android-qa.apk
+          if-no-files-found: error
+
+  android-distribution:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]') && vars.LEDGERLINE_PUBLISH_ANDROID == 'true'
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: android-distribution
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ledgerline-android-qa-apk
+          path: android-qa
+      - name: Sign only with the configured Android distribution identity
+        env:
+          LEDGERLINE_ANDROID_KEYSTORE_B64: ${{ secrets.LEDGERLINE_ANDROID_KEYSTORE_B64 }}
+          LEDGERLINE_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.LEDGERLINE_ANDROID_KEYSTORE_PASSWORD }}
+          LEDGERLINE_ANDROID_KEY_ALIAS: ${{ secrets.LEDGERLINE_ANDROID_KEY_ALIAS }}
+          LEDGERLINE_ANDROID_KEY_PASSWORD: ${{ secrets.LEDGERLINE_ANDROID_KEY_PASSWORD }}
+          LEDGERLINE_ANDROID_RELEASE_CERT_SHA256: ${{ vars.LEDGERLINE_ANDROID_RELEASE_CERT_SHA256 }}
+        run: bash tool/sign_android_release.sh android-qa/ledgerline-android-qa.apk android-distribution/ledgerline-android.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ledgerline-android-distribution-apk
+          path: android-distribution/ledgerline-android.apk
           if-no-files-found: error
 
   publish-release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')
-    needs: [analyze, test, windows, android]
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && contains(github.event.head_commit.message, '[release]') && needs.analyze.result == 'success'
+      && needs.test.result == 'success' && needs.windows.result == 'success'
+    needs: [analyze, test, windows, android, android-distribution]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -405,16 +442,29 @@ jobs:
           name: ledgerline-ui-evidence
           path: release-assets/ui-evidence
       - uses: actions/download-artifact@v4
+        if: needs.android-distribution.result == 'success'
         with:
-          name: ledgerline-android-apk
+          name: ledgerline-android-distribution-apk
           path: release-assets
+      - name: List release assets without any Android QA build
+        id: distribution-assets
+        shell: bash
+        run: |
+          {
+            echo 'paths<<END_RELEASE_ASSETS'
+            echo 'release-assets/ledgerline-windows-setup.exe'
+            if [[ -f release-assets/ledgerline-android.apk ]]; then
+              echo 'release-assets/ledgerline-android.apk'
+            else
+              echo 'Android distribution asset omitted without verified release signing.' >&2
+            fi
+            echo 'release-assets/ui-evidence/*.png'
+            echo END_RELEASE_ASSETS
+          } >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ${{ steps.version.outputs.tag }}
           prerelease: ${{ contains(steps.version.outputs.tag, '-') }}
-          files: |
-            release-assets/ledgerline-windows-setup.exe
-            release-assets/ledgerline-android.apk
-            release-assets/ui-evidence/*.png
+          files: ${{ steps.distribution-assets.outputs.paths }}
           generate_release_notes: true
