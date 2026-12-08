@@ -49,12 +49,23 @@ printf '%s' "$LEDGERLINE_ANDROID_KEYSTORE_B64" | base64 --decode > "$scratch/rel
   --out "$scratch/ledgerline-android.apk" "$1"
 
 report=$("$tool" verify --verbose --print-certs "$scratch/ledgerline-android.apk")
-if printf '%s\n' "$report" | grep -Eiq '^Signer #[0-9]+ certificate DN:.*CN[[:space:]]*=[[:space:]]*Android Debug([,[:space:]]|$)'; then
+if printf '%s\n' "$report" | grep -Eiq '^[[:space:]]*(V[0-9.]+[[:space:]]+)?Signer([[:space:]]+#[0-9]+|:)[[:space:]]+certificate DN:.*CN[[:space:]]*=[[:space:]]*Android Debug([,[:space:]]|$)'; then
   echo 'Android debug certificates are not distribution credentials.' >&2
   exit 2
 fi
-mapfile -t fingerprints < <(printf '%s\n' "$report" | sed -nE 's/^[[:space:]]*Signer #[0-9]+ certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+)[[:space:]]*$/\1/p' | tr -d ':' | tr '[:upper:]' '[:lower:]')
-if [[ "${#fingerprints[@]}" != 1 || "${fingerprints[0],,}" != "$expected" ]]; then
+mapfile -t fingerprints < <(printf '%s\n' "$report" | sed -nE 's/^[[:space:]]*(V[0-9.]+[[:space:]]+)?Signer([[:space:]]+#[0-9]+|:)[[:space:]]+certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+)[[:space:]]*$/\3/p' | tr -d ':' | tr '[:upper:]' '[:lower:]' | sort -u)
+if ! printf '%s\n' "$report" | grep -Eq '^Number of signers:[[:space:]]*1[[:space:]]* != 1 || "${fingerprints[0],,}" != "$expected" ]]; then
+  echo 'Android signing certificate does not match the explicitly configured distribution identity.' >&2
+  printf 'Expected public certificate SHA-256: %s\n' "$expected" >&2
+  printf 'APK verification output (public certificate metadata only):\n%s\n' "$report" >&2
+  exit 2
+fi
+
+mkdir -p "$(dirname "$2")"
+mv -- "$scratch/ledgerline-android.apk" "$2"
+printf 'Verified Android distribution certificate SHA-256: %s\n' "$expected"
+sha256sum "$2"
+ || [[ "${#fingerprints[@]}" != 1 || "${fingerprints[0],,}" != "$expected" ]]; then
   echo 'Android signing certificate does not match the explicitly configured distribution identity.' >&2
   printf 'Expected public certificate SHA-256: %s\n' "$expected" >&2
   printf 'APK verification output (public certificate metadata only):\n%s\n' "$report" >&2
