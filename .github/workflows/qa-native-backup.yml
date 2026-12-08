@@ -34,7 +34,13 @@ jobs:
           test -x "$sdk/emulator/emulator"
           test -f "$sdk/system-images/android-35/google_apis/x86_64/package.xml"
           "$sdk/emulator/emulator" -accel-check
-          "$cli/avdmanager" create avd --force --name ledgerline-native --package "$package" --device pixel_5 <<< no
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/ledgerline-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          "$cli/avdmanager" create avd --force --name ledgerline-native --path "$ANDROID_AVD_HOME/ledgerline-native.avd" --package "$package" --device pixel_5 <<< no
+          "$cli/avdmanager" list avd
+          test -f "$ANDROID_AVD_HOME/ledgerline-native.ini"
+          grep -Fx "path=$ANDROID_AVD_HOME/ledgerline-native.avd" "$ANDROID_AVD_HOME/ledgerline-native.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx ledgerline-native
           nohup "$sdk/emulator/emulator" -avd ledgerline-native -accel on -no-window -gpu swiftshader_indirect -no-audio -no-snapshot -no-boot-anim -no-metrics >"$proof/emulator.log" 2>&1 </dev/null &
           echo "$!" >"$proof/emulator.pid"
           "$sdk/platform-tools/adb" start-server
