@@ -42,6 +42,18 @@ jobs:
           @'
           import csv, ctypes, io, json, os, pathlib, re, sqlite3, subprocess, time, traceback
           import pyautogui as mouse
+          import win32api, win32con
+          # Request a supported working area if the CI desktop starts at 1024x768.
+          try:
+              mode=win32api.EnumDisplaySettings(None,win32con.ENUM_CURRENT_SETTINGS)
+              if mode.PelsWidth<1250:
+                  for index in range(120):
+                      try: extra=win32api.EnumDisplaySettings(None,index)
+                      except Exception: break
+                      if extra.PelsWidth>=1280 and extra.PelsHeight>=850:
+                          if win32api.ChangeDisplaySettings(extra,0)==win32con.DISP_CHANGE_SUCCESSFUL: break
+          except Exception as e:
+              print(f'Display mode unchanged: {e}',flush=True)
           from PIL import ImageGrab
           from pywinauto import Desktop
           P=pathlib.Path(os.environ['PROOF'])
@@ -135,7 +147,38 @@ jobs:
           def text(value):
               mouse.hotkey('ctrl','a')
               mouse.write(value,interval=.035)
-          def section(key): tap(key,'settings-'+norm(key),exact=True)
+          def go_settings():
+              # Desktop Settings is last in a vertically scrolling sidebar.
+              l,t,r,b=region()
+              for i in range(6):
+                  pos=locate('Settings',f'nav-settings-{i}',exact=True)
+                  if pos:
+                      mouse.click(*pos); time.sleep(.5); return
+                  mouse.moveTo(l+115,t+(b-t)*2//3)
+                  mouse.scroll(-4)
+                  time.sleep(.30)
+              # Collapsed rail has icon tooltips instead of labels.
+              pos=locate('Search navigation','nav-search')
+              if pos:
+                  mouse.click(*pos)
+                  mouse.write('Settings',interval=.05)
+                  tap('Settings','filtered-settings',exact=True)
+                  return
+              raise AssertionError('Settings could not be located after scrolling actual sidebar')
+          def section(key):
+              l,t,r,b=region()
+              for i in range(7):
+                  pos=locate(key,f'settings-{norm(key)}-{i}',exact=True)
+                  if pos:
+                      mouse.click(*pos); time.sleep(.5); return
+                  # At narrow widths the section chips form a horizontal strip.
+                  if i==0:
+                      p=locate('Appearance','settings-chip-strip')
+                      if p: mouse.moveTo(min(r-50,p[0]+170),p[1])
+                      else: mouse.moveTo(l+410,t+120)
+                  ctypes.windll.user32.mouse_event(0x1000,0,0,480,0)
+                  time.sleep(.25)
+              raise AssertionError(f'Settings section {key!r} not located')
           def db():
               for root in [os.getenv('APPDATA'),os.getenv('LOCALAPPDATA')]:
                   for f in pathlib.Path(root).glob('**/ledgerline/ledgerline.sqlite'):
@@ -177,7 +220,7 @@ jobs:
               setting('business_name','Synthetic Corner Shop')
               setting('business_type','services')
           def theme():
-              tap('Settings','settings-sidebar',exact=True)
+              go_settings()
               section('Appearance')
               before=snap('light-before')
               tap('Dark mode','dark-toggle',exact=True)
@@ -186,13 +229,14 @@ jobs:
               setting('dark_mode','true')
               close()
               launch()
-              tap('Settings','settings-after-restart',exact=True)
+              go_settings()
               section('Appearance')
               snap('dark-after-restart')
               setting('dark_mode','true')
               tap('Dark mode','dark-toggle-back',exact=True)
               setting('dark_mode','false')
           def tax():
+              go_settings()
               section('Sales & POS')
               tap('Default sales tax rate','tax-field',dy=16)
               text('8.25')
@@ -203,12 +247,13 @@ jobs:
               launch()
               setting('default_tax_rate_basis_points','825')
           def lang():
-              tap('Settings','settings-for-language',exact=True)
+              go_settings()
               section('Language & region')
               tap('English','language-dropdown',exact=True)
               find('Search languages','language-search')
               snap('opened-language-dropdown')
-              tap(['Persian','Farsi'],'choose-persian')
+              mouse.press('down')
+              mouse.press('enter')
               time.sleep(1)
               setting('language_code','fa')
               snap('persian-after-selection')
@@ -228,7 +273,7 @@ jobs:
               flow('onboarding_dropdown_and_business_save',setup)
               if report['onboarding_dropdown_and_business_save']=='PASS':
                   flow('appearance_toggle_and_restart',theme)
-                  if report['appearance_toggle_and_restart']=='PASS':
+                  if process.poll() is None:
                       flow('sales_tax_edit_save_and_restart',tax)
                   if process.poll() is None:
                       flow('language_dropdown_persian_restart',lang)
