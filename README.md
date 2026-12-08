@@ -63,7 +63,7 @@ Backups are not encrypted, and Windows packages are not Authenticode-signed. The
 
 Ordinary Android CI still builds a debug-signed **QA artifact**, never a GitHub Release asset. Windows releases can continue independently. To distribute Android, configure the protected `android-distribution` Actions environment with the maintainer-controlled keystore in environment secrets `LEDGERLINE_ANDROID_KEYSTORE_B64`, `LEDGERLINE_ANDROID_KEYSTORE_PASSWORD`, `LEDGERLINE_ANDROID_KEY_ALIAS`, and `LEDGERLINE_ANDROID_KEY_PASSWORD`. Set `LEDGERLINE_ANDROID_RELEASE_CERT_SHA256` to the expected **public** certificate fingerprint (64 hex digits), then set the repository variable `LEDGERLINE_PUBLISH_ANDROID` to `true` only after backing up the keystore securely.
 
-The release job refuses missing credentials, Android Debug certificates, and a signer fingerprint different from the expected public identity. The QA APK is never a fallback release asset. Keep the same signing identity for all future Android updates and test upgrade with a disposable test ledger before publishing. Do not commit signing keys or passwords to Git.
+The release job refuses missing credentials, Android Debug certificates, and a signer fingerprint different from the expected public identity. The QA APK is never a fallback release asset. If a release omits Android, no Android update is available for that release; do not substitute an older debug APK. Keep the same signing identity for all future Android updates and test upgrade with a disposable test ledger before publishing. Do not commit signing keys or passwords to Git.
 
 ## License
 
